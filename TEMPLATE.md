@@ -13,7 +13,7 @@ tools/check-all.sh
 ```
 
 `init-deck.sh` renames the module and rewrites the deck name and the
-repository and Pages URLs in every file. The URLs point at the GitHub
+repository and Pages URLs in every file. The URLs point at the GitHub™
 organisation named like the scope (`jennifer` is `jennifer-language`), or at
 the one `--org` names. It also writes `tools/shared.lock`.
 
@@ -84,6 +84,10 @@ entry module `use` the shared modules and `include` each topic.
   `deck-<slug>` in that organisation.
 - `CLAUDE.md`: fill in the sections or delete the empty ones. Keep the
   `@AGENTS.md` import line at the top.
+- `README.md` and `docs/index.md`: fill in the `## Trademarks` section (the
+  brands the deck works with and their owners) and put ™ after the first
+  prose use of each brand in every doc, or delete the section if the deck
+  names no brand.
 - In GitHub, **Settings -> Pages -> Source -> GitHub Actions**, once, or
   `docs.yml` publishes nothing. `docs.yml` calls Grimoire's shared Pages
   workflow, which publishes the book of the highest release tag (main before

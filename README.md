@@ -46,3 +46,12 @@ LGPL-3.0-only, see [LICENSE](LICENSE). Copyright (C) 2026 mplx &lt;mplx@jennifer
 
 `tools/check-headers.sh` checks every source file's SPDX header against
 `deck.toml`.
+
+## Trademarks
+
+<!-- Name the third-party brands the deck works with and their owners, put ™ after the first prose use of each brand in every doc (never in code, URLs or headings), or delete this section if the deck names none. -->
+
+Brand™ and Product™ are trademarks of Owner Inc. Other product and company
+names may be trademarks of their respective owners. They are used only to
+identify the products this deck works with. This deck is an independent
+project, not affiliated with, sponsored or endorsed by Owner Inc.
