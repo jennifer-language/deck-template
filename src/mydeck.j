@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.26.0
+# pragma-jennifer-version: >=0.29.0
 
 /**
  * The entry module, the one consumers import. Replace it with the deck.
@@ -26,7 +26,7 @@ use strings;
  * @example
  *   mydeck.greet("Ada");   # "hello, Ada"
  */
-export func greet(name as string) {
+export func greet(name as string) as string {
     def who as string init strings.trim($name);
     if ($who == "") {
         $who = "world";
