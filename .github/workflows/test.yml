@@ -33,6 +33,7 @@ jobs:
   test:
     name: fmt, lint, guards, tests, examples
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out
         uses: actions/checkout@v7
@@ -95,15 +96,21 @@ jobs:
 
       - name: Run the test suites
         # One loop, so a failing file does not stop the rest from reporting.
+        # No stdin: a test that reads it must not wait, or take the loop's.
         run: |
           set -euo pipefail
           source tools/deck-lib.sh && deck_load
+          mapfile -t suites < <(deck_test_suites)
+          if (( ${#suites[@]} == 0 )); then
+            echo "::error::this deck has no test suites"
+            exit 1
+          fi
           failed=0
-          while read -r suite; do
+          for suite in "${suites[@]}"; do
             echo "::group::$suite"
-            jennifer test "$suite" || failed=1
+            jennifer test "$suite" < /dev/null || failed=1
             echo "::endgroup::"
-          done < <(deck_test_suites)
+          done
           exit "$failed"
 
       - name: Run every example
@@ -122,6 +129,8 @@ jobs:
   tiny:
     name: jennifer-tiny
     runs-on: ubuntu-latest
+    # Without Docker an unreleased floor builds TinyGo's binary first.
+    timeout-minutes: 30
     steps:
       - name: Check out
         uses: actions/checkout@v7
