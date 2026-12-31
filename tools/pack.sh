@@ -45,10 +45,11 @@ rm -f "${stage}/src/.no-overlay"
 # `.jfmt-*.tmp` a crashed `jennifer fmt -w` left behind, is hidden, mode 0600
 # and invisible to `fmt -l` and `lint` - and would otherwise be copied
 # straight into the release archive. tools/check-src.sh catches it earlier.
-stray="$(find "${stage}/src" -type f ! -name '*.j' | sed "s|^${stage}/||")"
+# A symlink is refused too: it would point out of the consumer's tree.
+stray="$(cd "$stage" && find src ! -type d ! \( -type f -name '*.j' \) | sort)"
 if [[ -n "$stray" ]]; then
-    echo "error: src/ holds files that are not Jennifer source:" >&2
-    printf '  %s\n' $stray >&2
+    echo "error: src/ holds something other than Jennifer source files:" >&2
+    sed 's/^/  /' <<<"$stray" >&2
     echo "Remove them before packing; the archive is what consumers vendor." >&2
     rm -rf "${out}/.stage"
     exit 1
@@ -59,7 +60,12 @@ for extra in LICENSE README.md; do
     [[ -f "$extra" ]] && cp "$extra" "$stage/"
 done
 
-tar -czf "${out}/${root}.tar.gz" -C "${out}/.stage" "$root"
+# The same commit gives the same archive, so its digest can be recomputed from
+# the tag: names sorted, no owner, modes free of the umask, and one time stamp,
+# the commit's (SOURCE_DATE_EPOCH overrides it; 0 outside git).
+epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || echo 0)}"
+tar --format=gnu --sort=name --mtime="@${epoch}" --owner=0 --group=0 --numeric-owner \
+    --mode='u+rwX,go=rX' -cf - -C "${out}/.stage" "$root" | gzip -n > "${out}/${root}.tar.gz"
 rm -rf "${out}/.stage"
 
 ( cd "$out" && sha256sum "${root}.tar.gz" > "${root}.tar.gz.sha256" )

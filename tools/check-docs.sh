@@ -22,8 +22,9 @@
 #      private functions too: every @param names a parameter and every
 #      parameter has one, and an enum describes its variants in prose
 #   9  only with a tools/doc-claims.j: every value a guide claims is what the
-#      code returns, every annotated number is one of those values, and every
-#      listing the docs print is byte-for-byte what the code emits
+#      code returns, every annotated number is one of those claimed for its
+#      page, and every listing is, whole, a fenced block of the page it names
+#      or a run of comment lines in one
 #  10  page length, a warning only: docs/index.md over 80 lines, or any other
 #      page over 250 (cheatsheet.md and design.md excepted, being reference),
 #      is named with the size it should be split to. The index introduces the
@@ -127,6 +128,76 @@ def missing(where, label, what):
     else:
         note(where, what)
 
+# ---- reading Jennifer ------------------------------------------------------
+CLOSER = {'(': ')', '[': ']', '{': '}'}
+
+def skip(text, k):
+    """The index after the string or comment that starts at k; k when none
+    does, len(text) when it is never closed."""
+    if text[k] == '"':
+        k += 1
+        while k < len(text) and text[k] != '"':
+            if text[k] == '{':             # an interpolation slot holds code
+                end = seek(text, k + 1, '}')
+                k = end + 1 if end >= 0 else len(text)
+            else:
+                k += 2 if text[k] == '\\' else 1
+        return min(k + 1, len(text))
+    for start, close in ("'", "'"), ('#', '\n'), ('/*', '*/'):
+        if text.startswith(start, k):
+            end = text.find(close, k + len(start))
+            return end + len(close) if end >= 0 else len(text)
+    return k
+
+def seek(text, k, stop):
+    """The index of the first `stop` from k on that is outside strings,
+    comments and nested brackets, or -1 when there is none."""
+    while k < len(text):
+        c = text[k]
+        if c == stop:
+            return k
+        if c in ')]}':
+            return -1
+        if c in CLOSER:
+            k = seek(text, k + 1, CLOSER[c]) + 1
+            if k == 0:
+                return -1
+        else:
+            k = max(skip(text, k), k + 1)
+    return -1
+
+def enclosed(text, k, limit=None):
+    """What stands between the bracket before k and the one that closes it, or
+    None when it stays open up to limit."""
+    text, opener = text[k:limit], text[k - 1]
+    end = seek(text, 0, CLOSER[opener])
+    return None if end < 0 else text[:end]
+
+def split(text):
+    """The parts between the top-level commas, without comments."""
+    parts, k = [''], 0
+    while k < len(text):
+        c, start = text[k], k
+        if c == ',':
+            parts.append('')
+            k += 1
+            continue
+        if c in CLOSER:
+            end = seek(text, k + 1, CLOSER[c])
+            k = end + 1 if end >= 0 else len(text)
+        else:
+            k = max(skip(text, k), k + 1)
+        if c == '#' or text.startswith('/*', start):
+            parts[-1] += ' '
+        else:
+            parts[-1] += text[start:k]
+    return [p.strip() for p in parts] if ''.join(parts).strip() or len(parts) > 1 else []
+
+def names(text):
+    """The names in a parameter or field list: `opts?` for an optional last
+    parameter, `...xs` for a variadic one."""
+    return [re.split(r'\s+as\s', part, maxsplit=1)[0] for part in split(text) if part]
+
 # ---- the real API, from the source ----------------------------------------
 # Everything is keyed by namespace: one per file in a modules deck, the slug
 # for the whole of a topics deck.
@@ -136,19 +207,16 @@ funcs, consts, structs, enums = {}, {}, {}, {}
 for f in sources:
     ns = SLUG if SHAPE == 'topics' else os.path.splitext(os.path.basename(f))[0]
     src = open(f, encoding='utf-8').read()
-    for m in re.finditer(r'^export func ([A-Za-z][A-Za-z0-9]*)\(([^)]*)\)', src, re.M):
-        funcs[ns, m.group(1)] = [p.strip().split(' as ')[0].strip()
-                                 for p in m.group(2).split(',') if p.strip()]
-    for m in re.finditer(r'^export def const ([A-Z][A-Z0-9_]*) as [\w ]+? init ([^;]+);',
-                         src, re.M):
-        consts[ns, m.group(1)] = m.group(2).strip()
-    for m in re.finditer(r'^export def struct ([A-Za-z]\w*) \{(.*?)\};', src, re.M | re.S):
-        structs[ns, m.group(1)] = [x.strip().split(' as ')[0].strip()
-                                   for x in m.group(2).split(',') if x.strip()]
-    for m in re.finditer(r'^export def enum ([A-Za-z]\w*) \{(.*?)\n\};', src, re.M | re.S):
+    for m in re.finditer(r'^export func ([A-Za-z][A-Za-z0-9]*)(?:\[[^\]]*\])?\(', src, re.M):
+        funcs[ns, m.group(1)] = names(enclosed(src, m.end()) or '')
+    for m in re.finditer(r'^export def const ([A-Z][A-Z0-9_]*) as [^;\n]+? init ', src, re.M):
+        consts[ns, m.group(1)] = src[m.end():seek(src, m.end(), ';')].strip()
+    for m in re.finditer(r'^export def struct ([A-Za-z]\w*) \{', src, re.M):
+        structs[ns, m.group(1)] = names(enclosed(src, m.end()) or '')
+    for m in re.finditer(r'^export def enum ([A-Za-z]\w*) \{', src, re.M):
         # a variant may carry a payload, `Feature{value as Interval}`
-        body = re.sub(r'\{[^{}]*\}', '', m.group(2))
-        enums[ns, m.group(1)] = [x.strip() for x in body.split(',') if x.strip()]
+        enums[ns, m.group(1)] = [re.split(r'\s*\{', x)[0]
+                                 for x in split(enclosed(src, m.end()) or '') if x]
 
 namespaces = {ns for ns, _ in list(funcs) + list(consts) + list(structs) + list(enums)}
 namespaces.add(SLUG if SHAPE == 'topics' else os.path.splitext(os.path.basename(
@@ -171,48 +239,79 @@ for (ns, e), vs in enums.items():
 for (ns, s), fs in structs.items():
     known |= {(ns, f"{s}.{f}") for f in fs}
 
-def arity(args):
-    """Top-level arguments in a call, ignoring commas in strings and literals."""
-    if not args:
-        return 0
-    depth, quote, count = 0, None, 1
-    for c in args:
-        if quote:
-            quote = None if c == quote else quote
-        elif c in '"\'':
-            quote = c
-        elif c in '([{':
-            depth += 1
-        elif c in ')]}':
-            depth -= 1
-        elif c == ',' and depth == 0:
-            count += 1
-    return count
-
 docs = sorted(glob.glob('docs/**/*.md', recursive=True))
 if os.path.exists('README.md'):
     docs.append('README.md')
 else:
     # a checkout without one usually means it was never committed
     note('README.md', "missing - every deck needs one (is it committed?)")
+FENCE = re.compile(r'^(\s*)(`{3,}(?!.*`)|~{3,})\s*([^\s`]*)')
+
+def fences(lines):
+    """The fenced blocks: (first line, closing line, indent, language). The
+    closing line is len(lines) for a block that is never closed."""
+    i = 0
+    while i < len(lines):
+        m = FENCE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        fence = m.group(2)
+        close = re.compile(r'^\s*' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}\s*$')
+        end = i + 1
+        while end < len(lines) and not close.match(lines[end]):
+            end += 1
+        yield i, end, len(m.group(1)), m.group(3)
+        i = end + 1
+
+def fenced_spans(text):
+    """The (start, end) offsets of the fenced blocks in a page."""
+    lines, starts = text.split('\n'), [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line) + 1)
+    return [(starts[i], starts[min(end + 1, len(lines))]) for i, end, _, _ in fences(lines)]
+
+def without_code(text):
+    """A page with its fenced blocks and code spans blanked, offsets kept."""
+    blank = lambda s: re.sub(r'[^\n]', ' ', s)
+    for start, end in fenced_spans(text):
+        text = text[:start] + blank(text[start:end]) + text[end:]
+    return re.sub(r'(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)',
+                  lambda m: blank(m.group(0)), text, flags=re.S)
+
 ns_alt = '|'.join(sorted(map(re.escape, namespaces), key=len, reverse=True))
 
 # ---- 1 + 2: phantom references and arity ---------------------------------
 for d in docs:
     text = open(d, encoding='utf-8').read()
-    for m in re.finditer(r'\b(' + ns_alt + r')\.([a-z][A-Za-z0-9]*)\(([^()]*)\)', text):
-        ns, name, args = m.group(1), m.group(2), m.group(3).strip()
+    spans = fenced_spans(text)
+    for m in re.finditer(r'\b(' + ns_alt + r')\.([a-z][A-Za-z0-9]*)(?:\[[A-Za-z][\w., ]*\])?\(',
+                         text):
+        # A call ends with its block, code span or paragraph; one still open
+        # there is prose.
+        limit = next((end for start, end in spans if start <= m.start() < end), None)
+        if limit is None:
+            limit = re.compile(r'`|\n[ \t]*\n|\Z').search(text, m.end()).start()
+        args = enclosed(text, m.end(), limit)
+        if args is None:
+            continue
+        ns, name, args = m.group(1), m.group(2), ' '.join(args.split())
         if (ns, name) not in funcs:
             note(d, f"{ns}.{name}() is documented but not exported")
             continue
         if args == '...':          # prose, naming the call rather than making it
             continue
-        got = arity(args)
+        got = len(split(args))
         params = funcs[ns, name]
-        # an optional last parameter (`opts? as Options`) may be left out
-        least = len(params) - 1 if params and params[-1].endswith('?') else len(params)
-        if not least <= got <= len(params):
-            takes = str(len(params)) if least == len(params) else f"{least} or {len(params)}"
+        least, takes = len(params), str(len(params))
+        most = least
+        if params and params[-1].endswith('?'):      # `opts? as Options` may be left out
+            least -= 1
+            takes = f"{least} or {most}"
+        elif params and params[-1].startswith('...'):     # takes any number
+            least, most = least - 1, got
+            takes = f"{least} or more"
+        if not least <= got <= most:
             note(d, f"{ns}.{name}({args}) passes {got} argument(s), "
                     f"the code takes {takes}")
     for m in re.finditer(r'\b(' + ns_alt + r')\.([A-Z][A-Za-z0-9_]*(?:\.[A-Za-z]\w*)?)\b(?!\()',
@@ -253,7 +352,8 @@ for line in sheet.split('\n'):
         cell = parts[0]
     else:
         continue
-    for m in re.finditer(r'`(?:([a-z][A-Za-z0-9]*)\.)?([a-z][A-Za-z0-9]*)\(([^`)]*)\)`', cell):
+    for m in re.finditer(r'`(?:([a-z][A-Za-z0-9]*)\.)?([a-z][A-Za-z0-9]*)(?:\[[^`\]]*\])?\(([^`]*)\)`',
+                         cell):
         prefix, name, args = m.groups()
         if prefix and prefix not in namespaces:
             continue               # another library's call, e.g. `strings.trim(`
@@ -263,7 +363,7 @@ for line in sheet.split('\n'):
                         f"but is not exported")
             continue
         declared.add(key)
-        doc = [a.strip().split(' as ')[0].strip() for a in args.split(',') if a.strip()]
+        doc = names(args)
         if doc != funcs[key]:
             note(SHEET, f"{label(*key)}({', '.join(doc)}) does not match the code's "
                         f"({', '.join(funcs[key])})")
@@ -307,19 +407,30 @@ for (ns, name), variants in sorted(enums.items()):
             missing(SHEET, f"{label(ns, name)}.{v}",
                     f"enum {label(ns, name)} variant `{v}` is undocumented")
 
-def normalise(value):
-    lit = literal(value.strip().strip('`'))
-    if lit is not None:
-        return lit                # a bare table value equals the literal's text
-    v = value.strip().strip('`').strip('"')
-    if v.startswith('$'):
-        return str(int(v[1:], 16))
-    if v.startswith('0x'):
-        return str(int(v, 16))
-    try:                          # 1e15 and 1000000000000000.0 are one value
-        return repr(float(v.replace('_', '')))
-    except ValueError:
-        return v
+def number(v):
+    """The value of a number, `$HEX` included; None for anything else. An
+    integer stays one: a float cannot tell two large ones apart."""
+    v = v.replace('_', '')
+    if re.fullmatch(r'\$[0-9A-Fa-f]+', v):
+        return int(v[1:], 16)
+    if not re.match(r'[-+]?\.?\d', v):
+        return None
+    for read in (lambda: int(v, 0), lambda: float(v)):
+        try:
+            return read()
+        except ValueError:
+            pass
+    return None
+
+def same_value(code, cell):
+    code, cell = code.strip().strip('`'), cell.strip().strip('`')
+    text, shown = literal(code), literal(cell)
+    if text is not None:          # a string may be shown bare
+        return text == (cell if shown is None else shown)
+    if shown is not None:
+        return False
+    # 1e15 and 1000000000000000 are one value
+    return code == cell or (number(code) is not None and number(code) == number(cell))
 
 # Constant rows: any table whose header has a `value` column.
 rows, header = {}, None
@@ -341,9 +452,9 @@ for line in sheet.split('\n'):
 for key, value in sorted(consts.items()):
     if key not in rows:
         missing(SHEET, label(*key), f"constant {label(*key)} is not in a constants table")
-    elif value.startswith(('[', '{')) or re.match(r'[A-Z]\w*\{', value):
+    elif value.startswith(('[', '{')) or re.match(r'(?:\w+\.)*[A-Z]\w*\{', value):
         pass                      # a table cell cannot hold a list, a map or a struct
-    elif normalise(value) != normalise(rows[key]):
+    elif not same_value(value, rows[key]):
         note(SHEET, f"constant {label(*key)} is {value} in the code, "
                     f"{rows[key].strip()} in the table")
 for key in sorted(set(rows) - set(consts), key=str):
@@ -367,34 +478,29 @@ def tags_match(f, kind, name, tag, documented, real):
 for f in sources + sorted(glob.glob('tools/*.j')) + sorted(glob.glob('examples/*.j')):
     src = open(f, encoding='utf-8').read()
     for m in re.finditer(
-            r'/\*\*((?:(?!\*/).)*?)\*/\s*\n((?:export )?(?:func|def struct)[^\n{;]*)',
-            src, re.S):
-        doc, decl = m.group(1), m.group(2)
+            r'/\*\*((?:(?!\*/).)*?)\*/\s*\n(?:export )?'
+            r'(?:func (\w+)(?:\[[^\]]*\])?\(|def struct (\w+) \{)', src, re.S):
+        doc, fn, st = m.groups()
         # Jennifer's docblock module reads `@param name {type}`; the reversed
         # order parses as a parameter called `{type}`, so it is drift, not style
         for bad in re.findall(r'@(?:param|field)\s+\{[^}]*\}\s+\w+', doc):
             note(f, f"`{bad}` puts the type first - write `@param name {{type}}`")
-        fn = re.match(r'(?:export )?func (\w+)\(([^)]*)\)', decl)
+        real = names(enclosed(src, m.end()) or '')
         if fn:
-            real = [p.strip().split(' as ')[0].strip()
-                    for p in fn.group(2).split(',') if p.strip()]
-            tags_match(f, 'func', fn.group(1), 'param',
-                       re.findall(r'@param\s+(\w+\??)\s+\{', doc), real)
-        st = re.match(r'(?:export )?def struct (\w+)', decl)
-        if st:
-            body = re.search(r'def struct ' + st.group(1) + r' \{(.*?)\};', src, re.S)
-            real = [x.strip().split(' as ')[0].strip()
-                    for x in body.group(1).split(',') if x.strip()]
-            tags_match(f, 'struct', st.group(1), 'field',
+            tags_match(f, 'func', fn, 'param',
+                       re.findall(r'@param\s+((?:\.\.\.)?\w+\??)\s+\{', doc), real)
+        else:
+            tags_match(f, 'struct', st, 'field',
                        re.findall(r'@field\s+(\w+)\s+\{', doc), real)
 
 # ---- 6: links, outline, layout listing -----------------------------------
 for d in docs:
     base = os.path.dirname(d)
-    for m in re.finditer(r'\[([^\]]*)\]\(([^)#]+?)(?:#[^)]*)?\)',
-                         open(d, encoding='utf-8').read()):
+    # `[text](target)`, a title after the target left out; code holds no links
+    for m in re.finditer(r'\[([^\]]*)\]\(\s*([^)#\s]+)',
+                         without_code(open(d, encoding='utf-8').read())):
         target = m.group(2)
-        if target.startswith(('http', 'mailto:')):
+        if re.match(r'[A-Za-z][A-Za-z0-9+.-]*:', target):     # a URL
             continue
         resolved = os.path.normpath(os.path.join(base, target))
         if not os.path.exists(resolved):
@@ -441,7 +547,6 @@ if LIST_GAPS:
 # inside the checkout, because in CI the interpreter runs in a container that
 # only has the workspace mounted.
 SENTINEL = 'def zzDocsCheck as int init $zzDocsCheckSentinel;'
-FENCE = re.compile(r'^(\s*)(`{3,}|~{3,})\s*([^\s`]*)')
 
 def elide(line):
     """A `...` outside strings and comments stands for code left out: alone on
@@ -475,17 +580,7 @@ def elide(line):
 blocks, skipped = [], 0
 for d in docs:
     lines = open(d, encoding='utf-8').read().split('\n')
-    i = 0
-    while i < len(lines):
-        m = FENCE.match(lines[i])
-        if not m:
-            i += 1
-            continue
-        indent, fence, lang = len(m.group(1)), m.group(2), m.group(3)
-        close = re.compile(r'^\s*' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}\s*$')
-        end = i + 1
-        while end < len(lines) and not close.match(lines[end]):
-            end += 1
+    for i, end, indent, lang in fences(lines):
         if lang == 'jennifer':
             if end == len(lines):
                 note(f"{d}:{i + 1}", "the ```jennifer block is never closed")
@@ -499,7 +594,6 @@ for d in docs:
                 body = ['' if re.fullmatch(r'\s*include\s+"[^"]*"\s*;\s*', l)
                         else elide(l) for l in body]
                 blocks.append((d, i + 1, body))
-        i = end + 1
 
 if blocks:
     work = tempfile.mkdtemp(prefix='.docblocks-', dir='.')
@@ -573,9 +667,10 @@ PYSTATIC
 # inside the checkout, not /tmp: in CI the interpreter runs in a container
 # that only has the workspace mounted. Gitignored as .docblocks-*.
 mapfile -t documented < <(find src -name '*.j' ! -name '*_test.j' | sort)
+read -ra jennifer <<<"$JENNIFER"
+work="$(mktemp -d "${PWD}/.docblocks-XXXXXX")"
+trap 'rm -rf "$work"' EXIT
 if (( ${#documented[@]} )); then
-    work="$(mktemp -d "${PWD}/.docblocks-XXXXXX")"
-    trap 'rm -rf "$work"' EXIT
     cat > "$work/check.j" <<'JDOCBLOCK'
 use io;
 use os;
@@ -597,7 +692,7 @@ if ($count > 0) {
 }
 io.printf("Jennifer's docblock module accepts all %d source file(s)\n", len(os.ARGS) - 1);
 JDOCBLOCK
-    "$JENNIFER" run "$(basename "$work")/check.j" "${documented[@]}"
+    "${jennifer[@]}" run "$(basename "$work")/check.j" "${documented[@]}"
 fi
 
 # --- 9: the values the guides claim ----------------------------------------
@@ -606,19 +701,30 @@ if [[ ! -f tools/doc-claims.j ]]; then
     exit 0
 fi
 
-claims="$($JENNIFER run tools/doc-claims.j)"
-printf '%s\n' "$claims" | sed -n '/matches the code$/p;/MISMATCH/p'
+claims="$work/claims.txt"
+rc=0
+"${jennifer[@]}" run tools/doc-claims.j > "$claims" || rc=$?
+if (( rc != 0 )); then
+    cat "$claims" >&2
+    echo "" >&2
+    echo "tools/doc-claims.j failed (exit $rc)." >&2
+    exit "$rc"
+fi
+sed -n '/matches the code$/p;/MISMATCH/p' "$claims"
 
-# Every integer a guide annotates a snippet with must be one of the values
-# asserted by doc-claims.j. Without this a number edited in the markdown alone
-# - code and assertions untouched - would go unnoticed. Declarations,
-# assignments and imports carry no value of their own to claim.
+# Every number a guide annotates a snippet with must be one of the values
+# asserted by doc-claims.j, written the same way: `# 3.75` needs a claim
+# `=> 3.75`. Without this a number edited in the markdown alone - code and
+# assertions untouched - would go unnoticed. Declarations, assignments and
+# imports carry no value of their own to claim.
 python3 - "$claims" <<'PYCLAIMS'
 import re, sys, glob, collections
 
 asserted = collections.defaultdict(set)
-for m in re.finditer(r'^claim (\S+) .*? => (.*)$', sys.argv[1], re.M):
+for m in re.finditer(r'^claim (\S+) .*? => (.*)$', open(sys.argv[1], encoding='utf-8').read(), re.M):
     asserted[m.group(1)].add(m.group(2).strip())
+
+NUMBER = re.compile(r'-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?!\w|\.\d)')
 
 bad = 0
 checked = 0
@@ -629,12 +735,12 @@ for doc in sorted(glob.glob('docs/**/*.md', recursive=True)):
             m = re.match(r'^\s*(\S.*?);\s*#\s*(.+)$', line)
             if not m or re.match(r'(def |import|use |\$\w+ = )', m.group(1)):
                 continue
-            lit = re.match(r'^(-?\d+)\b', m.group(2).strip())
+            lit = NUMBER.match(m.group(2).strip())
             if not lit:
                 continue          # a prose annotation, not a value
             checked += 1
-            if lit.group(1) not in asserted.get(doc, set()):
-                print(f"  {doc}: the snippet `{m.group(1)}` claims {lit.group(1)}, "
+            if lit.group(0) not in asserted.get(doc, set()):
+                print(f"  {doc}: the snippet `{m.group(1)}` claims {lit.group(0)}, "
                       f"which tools/doc-claims.j never asserts", file=sys.stderr)
                 bad += 1
 if bad:
@@ -643,20 +749,32 @@ if bad:
 print(f"all {checked} value(s) the guides annotate are asserted against the code")
 PYCLAIMS
 
-# Each listing doc-claims.j prints must appear verbatim in the guide it names.
+# Each listing doc-claims.j prints must be the whole of a fenced block in the
+# page it names, or of a run of `# ` comment lines in one (a snippet followed by
+# its output).
 python3 - "$claims" <<'PYLISTING'
-import re, sys
-blocks = re.findall(r'<<<listing (\S+)\n(.*?)>>>', sys.argv[1], re.S)
+import difflib, re, sys
+claims = open(sys.argv[1], encoding='utf-8').read()
+listings = re.findall(r'^<<<listing (\S+)\n(.*?)^>>>', claims, re.S | re.M)
 bad = 0
-for where, listing in blocks:
-    doc = open(where, encoding='utf-8').read()
-    for line in [l for l in listing.split('\n') if l.strip()]:
-        if line not in doc:
-            print(f"  {where}: does not show the line {line!r} that "
-                  f"tools/doc-claims.j now prints", file=sys.stderr)
-            bad += 1
+for where, listing in listings:
+    page = open(where, encoding='utf-8').read()
+    blocks = [m.group(2) for m in re.finditer(
+        r'^(`{3,}|~{3,})[^`\n]*\n(.*?)^\1', page, re.S | re.M)]
+    blocks += [re.sub(r'^# ?', '', run, flags=re.M)
+               for block in blocks for run in re.findall(r'(?:^#.*\n)+', block, re.M)]
+    if listing in blocks:
+        continue
+    bad += 1
+    print(f"  {where}: no fenced block is exactly what tools/doc-claims.j now prints:",
+          file=sys.stderr)
+    closest = max(blocks, default='',
+                  key=lambda b: difflib.SequenceMatcher(None, b, listing).ratio())
+    for line in difflib.unified_diff(closest.splitlines(), listing.splitlines(),
+                                     'the page', 'the code', lineterm=''):
+        print(f"    {line}", file=sys.stderr)
 if bad:
-    print(f"\n{bad} listing line(s) in the docs are stale.", file=sys.stderr)
+    print(f"\n{bad} listing(s) in the docs are stale.", file=sys.stderr)
     sys.exit(1)
-print(f"the {len(blocks)} listing(s) the docs print are still exact")
+print(f"the {len(listings)} listing(s) the docs print are still exact")
 PYLISTING

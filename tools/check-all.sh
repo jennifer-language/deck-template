@@ -9,6 +9,10 @@
 # the working tree: tools/vendor-deps.sh (run it once, and again when the
 # dependencies change).
 #
+# The jennifer-tiny job runs too when the deck claims jennifer-tiny and a
+# binary of the same version is there; otherwise it is reported as skipped.
+# `JENNIFER` and `JENNIFER_TINY` name the binaries.
+#
 # Usage: tools/check-all.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -17,6 +21,7 @@ source tools/deck-lib.sh
 deck_load
 
 JENNIFER="${JENNIFER:-jennifer}"
+JENNIFER_TINY="${JENNIFER_TINY:-jennifer-tiny}"
 failed=()
 
 step() {
@@ -27,11 +32,28 @@ step() {
 }
 
 suites() {
-    local suite rc=0
-    while read -r suite; do
-        $JENNIFER test "$suite" || rc=1
-    done < <(deck_test_suites)
+    local suite rc=0 list
+    mapfile -t list < <(deck_test_suites)
+    if (( ${#list[@]} == 0 )); then
+        echo "error: this deck has no test suites" >&2
+        return 1
+    fi
+    for suite in "${list[@]}"; do
+        $JENNIFER test "$suite" < /dev/null || rc=1
+    done
     return "$rc"
+}
+
+# Why the jennifer-tiny steps cannot run here; nothing when they can.
+tiny_missing() {
+    local have want
+    if ! command -v "$JENNIFER_TINY" >/dev/null 2>&1; then
+        echo "no $JENNIFER_TINY on PATH"
+        return
+    fi
+    have="$("$JENNIFER_TINY" version)"
+    want="$($JENNIFER version)"
+    [[ "$have" == "$want" ]] || echo "$JENNIFER_TINY is $have, the interpreter $want"
 }
 
 mapfile -t sources < <(deck_all_sources)
@@ -51,6 +73,16 @@ step "suites"    suites
 step "examples"  tools/check-examples.sh
 if [[ -x tools/check-extra.sh ]]; then
     step "extra" tools/check-extra.sh
+fi
+
+if [[ "$DECK_TINY" == yes ]]; then
+    why="$(tiny_missing)"
+    if [[ -z "$why" ]]; then
+        step "tiny examples" env JENNIFER="$JENNIFER_TINY" tools/check-examples.sh
+        step "tiny suites"   env JENNIFER="$JENNIFER_TINY" tools/check-tiny.sh
+    else
+        echo "=== tiny: skipped, CI runs it ($why)"
+    fi
 fi
 
 echo ""

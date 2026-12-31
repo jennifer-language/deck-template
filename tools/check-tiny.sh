@@ -47,13 +47,15 @@ if [[ -z "$dev" ]] && command -v jennifer-tiny-dev >/dev/null 2>&1; then
     dev=jennifer-tiny-dev
 fi
 
+mapfile -t suites < <(deck_test_suites)
+(( ${#suites[@]} > 0 )) || deck_die "this deck has no test suites"
+
 status=0
 if [[ -n "$dev" ]]; then
-    while IFS= read -r suite; do
-        [[ -n "$suite" ]] || continue
+    for suite in "${suites[@]}"; do
         echo "--- $suite on $dev"
-        "$dev" test "$suite" || status=1
-    done < <(deck_test_suites)
+        "$dev" test "$suite" < /dev/null || status=1
+    done
     if (( status != 0 )); then
         echo "the deck's tests fail on $dev"
         exit 1
@@ -67,8 +69,20 @@ echo "no jennifer-tiny-dev; running the overlays through runner scripts on $JENN
 work="$(mktemp -d "$PWD/.check-tiny-XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-while IFS= read -r suite; do
-    [[ -n "$suite" ]] || continue
+# The names of the test functions in a file and in the files it includes, an
+# include being relative to the file that has it.
+declare -A visited
+test_names() {
+    local file="$1" inc
+    [[ -f "$file" && -z "${visited[$file]-}" ]] || return 0
+    visited["$file"]=1
+    sed -nE 's/^func (test[A-Za-z0-9]*).*/\1/p' "$file"
+    while IFS= read -r inc; do
+        test_names "$(realpath -m "$(dirname "$file")/$inc")"
+    done < <(sed -nE 's/^[[:space:]]*include[[:space:]]+"([^"]+)".*/\1/p' "$file")
+}
+
+for suite in "${suites[@]}"; do
     module="${suite%_test.j}.j"
     copy="$work/$(basename "${suite%_test.j}")"
     mkdir -p "$copy"
@@ -80,6 +94,13 @@ while IFS= read -r suite; do
     if [[ "$DECK_SHAPE" == topics && -d "$copy/topics" ]]; then
         find "$copy/topics" -name '*.j' -exec sed -i 's/^export //' {} +
     fi
+    visited=()
+    names="$(test_names "$(realpath "$copy/$(basename "$suite")")" | sort -u)"
+    if [[ -z "$names" ]]; then
+        echo "$suite has no test functions" >&2
+        status=1
+        continue
+    fi
     runner="$copy/tiny_runner.j"
     {
         echo 'use io;'
@@ -87,25 +108,19 @@ while IFS= read -r suite; do
         echo "include \"$(basename "$suite")\";"
         echo 'def tinyPassed as int init 0;'
         echo 'def tinyFailed as int init 0;'
-        # Every test function the suite reaches: its own file and the files it
-        # includes (a topics deck splices topics/*_test.j).
-        if [[ "$DECK_SHAPE" == topics ]]; then
-            grep -rho '^func test[A-Za-z0-9]*' --include='*_test.j' "$copy"
-        else
-            grep -ho '^func test[A-Za-z0-9]*' "$copy/$(basename "$suite")"
-        fi | sed 's/^func //' | sort -u | while IFS= read -r t; do
+        while IFS= read -r t; do
             printf 'try { %s(); $tinyPassed = $tinyPassed + 1; } catch (e) { $tinyFailed = $tinyFailed + 1; io.printf("FAIL %s: %%s\\n", $e.message); }\n' "$t" "$t"
-        done
+        done <<<"$names"
         echo 'io.printf("%d passed, %d failed\n", $tinyPassed, $tinyFailed);'
         echo 'if ($tinyFailed > 0) { exit(1); }'
     } > "$runner"
     echo "--- $suite on $JENNIFER"
     # A path relative to the deck root: a CI shim runs in the mounted
     # workspace, whatever the current directory here.
-    if ! "$JENNIFER" run "${runner#"$PWD"/}"; then
+    if ! "$JENNIFER" run "${runner#"$PWD"/}" < /dev/null; then
         status=1
     fi
-done < <(deck_test_suites)
+done
 
 if (( status != 0 )); then
     echo "the deck's tests fail on $JENNIFER"

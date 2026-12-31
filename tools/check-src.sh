@@ -17,10 +17,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-stray="$(find src -type f ! -name '*.j' ! -path src/.no-overlay | sort)"
+# Not a directory and not a regular .j file: a symlink or a FIFO is refused
+# whatever its name.
+stray="$(find src ! -type d ! \( -type f -name '*.j' \) ! -path src/.no-overlay | sort)"
 if [[ -n "$stray" ]]; then
-    echo "error: src/ holds files that are not Jennifer source:" >&2
-    printf '  %s\n' $stray >&2
+    echo "error: src/ holds something other than Jennifer source files:" >&2
+    sed 's/^/  /' <<<"$stray" >&2
     echo "" >&2
     echo "src/ is the subtree jvc vendors into a consumer's tree. A" >&2
     echo "\`.jfmt-*.tmp\` is the leftover of a crashed \`jennifer fmt -w\`;" >&2

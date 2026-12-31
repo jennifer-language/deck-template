@@ -53,7 +53,6 @@ deck_field() {
             ;;
     esac
 
-    value="${value%\"}"; value="${value#\"}"
     if [[ -z "$value" || "$value" == "null" ]]; then
         printf '%s\n' "$fallback"
     else
@@ -62,28 +61,49 @@ deck_field() {
 }
 
 # TOML: `[section]` headers with `key = "value"` beneath. `package.urls.deck`
-# means the `deck` key under `[package.urls]`.
+# means the `deck` key under `[package.urls]`. A value is a "basic" or a
+# 'literal' string or a bare word, an array gives its first element, and a
+# comment after the value is not part of it. Values span one line.
 deck_scalar_toml() {
     local file="$1" path="$2" section="${2%.*}" key="${2##*.}"
     [[ "$path" == "$key" ]] && section=""
     awk -v want="$section" -v key="$key" '
-        /^[[:space:]]*\[/ {
-            s = $0; sub(/^[[:space:]]*\[/, "", s); sub(/\].*$/, "", s)
-            cur = s; next
-        }
-        {
-            line = $0
-            sub(/^[[:space:]]+/, "", line)
-            if (line !~ "^" key "[[:space:]]*=") next
-            if (cur != want) next
-            sub(/^[^=]*=[[:space:]]*/, "", line)
-            if (line ~ /^\[/) {                        # first element of an array
-                sub(/^\[[[:space:]]*/, "", line)
-                sub(/\][[:space:]]*$/, "", line)
-                sub(/,.*$/, "", line)
+        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        # The value at the start of s, unquoted.
+        function value(s,    out, c, i) {
+            c = substr(s, 1, 1)
+            if (c == "\047") {
+                s = substr(s, 2)
+                return substr(s, 1, index(s, "\047") - 1)
             }
-            gsub(/^"|"$/, "", line)
-            print line; exit
+            if (c != "\"") {
+                sub(/[],#].*$/, "", s)
+                return trim(s)
+            }
+            for (i = 2; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (c == "\"") return out
+                if (c == "\\") {
+                    c = substr(s, ++i, 1)
+                    if (c == "n") c = "\n"
+                    else if (c == "t") c = "\t"
+                    else if (c != "\"" && c != "\\") c = "\\" c
+                }
+                out = out c
+            }
+            return ""
+        }
+        /^[[:space:]]*\[/ {
+            cur = $0; sub(/^[[:space:]]*\[/, "", cur); sub(/\].*$/, "", cur)
+            cur = trim(cur); next
+        }
+        cur == want && (at = index($0, "=")) {
+            name = trim(substr($0, 1, at - 1))
+            gsub(/^["\047]|["\047]$/, "", name)
+            if (name != key) next
+            line = trim(substr($0, at + 1))
+            if (line ~ /^\[/) line = trim(substr(line, 2))
+            print value(line); exit
         }
     ' "$file"
 }
@@ -154,6 +174,9 @@ deck_load() {
     DECK_MANIFEST="$(deck_manifest)"
     DECK_NAME="$(deck_field package.name)"
     [[ -n "$DECK_NAME" ]] || deck_die "$DECK_MANIFEST declares no package.name"
+    # The name becomes paths, archive names and a module name.
+    [[ "$DECK_NAME" =~ ^@[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z][A-Za-z0-9]*$ ]] ||
+        deck_die "$DECK_MANIFEST package.name is \"$DECK_NAME\"; use \"@scope/deck\" (letters and digits, hyphens inside the scope)"
     DECK_SCOPE="${DECK_NAME#@}"; DECK_SCOPE="${DECK_SCOPE%%/*}"
     DECK_SLUG="${DECK_NAME##*/}"
     DECK_VERSION="$(deck_field package.version)"

@@ -33,9 +33,9 @@ failed=0
 for example in "${examples[@]}"; do
     echo "--- ${example}"
     if [[ -n "${EXAMPLES_SKIP_RUN:-}" ]]; then
-        $JENNIFER ast "$example" > /dev/null || failed=1
+        $JENNIFER ast "$example" < /dev/null > /dev/null || failed=1
     else
-        $JENNIFER run "$example" > /dev/null || failed=1
+        $JENNIFER run "$example" < /dev/null > /dev/null || failed=1
     fi
 done
 

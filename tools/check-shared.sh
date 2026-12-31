@@ -8,7 +8,8 @@
 # tools/sync-deck.sh and must stay identical across every deck - that is what
 # lets one fix reach all of them, and what keeps them from drifting apart again.
 # The sync records a sha256 per shared file in tools/shared.lock; this fails
-# when a file no longer matches it.
+# when a file no longer matches it, or when the lock does not cover the files
+# tools/shared-files lists.
 #
 # An `optional` file (tools/shared-files) may be missing - the deck opted out
 # of it - but not edited. Every `import` entry is checked too: a deck's own
@@ -37,19 +38,46 @@ if [[ ! -f "$lock" ]]; then
 fi
 
 source_line="$(grep -m1 '^# source: ' "$lock" | sed 's/^# source: //' || true)"
-report="$(grep -v '^#' "$lock" | sha256sum --check --quiet - 2>&1 || true)"
+problems=()
+declare -A locked=()
 
-# An optional file the deck deleted is an opt-out, not drift.
+# Every line of the lock is a hash and a path that still match.
+while IFS= read -r line; do
+    [[ "$line" != '#'* ]] || continue
+    if [[ ! "$line" =~ ^([0-9a-f]{64})\ \ (.+)$ ]]; then
+        problems+=("${lock}: not a \"<sha256>  <path>\" line: ${line}")
+        continue
+    fi
+    locked["${BASH_REMATCH[2]}"]="${BASH_REMATCH[1]}"
+done < "$lock"
+
+# The lock covers exactly the shared entries, and the optional ones the deck
+# has. An optional file the deck deleted is an opt-out, not drift.
+total=0
 while read -r kind path _; do
-    [[ "$kind" == optional && ! -e "$path" ]] || continue
-    report="$(grep -vF -- "${path}: FAILED open or read" <<<"$report" || true)"
+    [[ "$kind" == shared || "$kind" == optional ]] || continue
+    want="${locked[$path]-}"
+    unset "locked[$path]"
+    if [[ ! -f "$path" ]]; then
+        [[ "$kind" == optional ]] || problems+=("${path}: missing")
+        continue
+    fi
+    if [[ -z "$want" ]]; then
+        problems+=("${path}: not in ${lock}")
+    elif [[ "$(sha256sum < "$path")" != "$want "* ]]; then
+        problems+=("${path}: changed")
+    fi
+    total=$((total + 1))
 done < <(grep -vE '^[[:space:]]*(#|$)' tools/shared-files)
-report="$(grep -v '^sha256sum: ' <<<"$report" || true)"
+for path in "${!locked[@]}"; do
+    problems+=("${lock}: ${path} is not a shared file")
+done
 
-if [[ -n "$report" ]]; then
+(( total > 0 )) || problems+=("tools/shared-files: lists no shared file")
+
+if (( ${#problems[@]} )); then
     echo "error: shared files differ from the template they were synced from:" >&2
-    sed -E 's/^/  /; s/: FAILED open or read$/: missing/; s/: FAILED$/: changed/' <<<"$report" \
-        | grep -vE 'WARNING|^  sha256sum: ' >&2
+    printf '  %s\n' "${problems[@]}" >&2
     echo "" >&2
     echo "These files are shared by every deck. Undo the local change, and either" >&2
     echo "move deck-specific logic to tools/check-extra.sh or fix the file in the" >&2
@@ -70,4 +98,4 @@ if (( ${#missing_imports[@]} )); then
     exit 1
 fi
 
-echo "all $(grep -vc '^#' "$lock") shared files match the template (${source_line:-unknown})"
+echo "all ${total} shared files match the template (${source_line:-unknown})"

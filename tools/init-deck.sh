@@ -42,8 +42,9 @@ fi
 
 [[ "$slug" =~ ^[a-z][a-z0-9]*$ ]] ||
     die "the slug is a Jennifer module name: lowercase letters and digits, starting with a letter (got \"$slug\")"
-[[ "$scope" =~ ^[A-Za-z0-9_-]+$ ]] || die "the scope looks wrong: \"$scope\""
+[[ "$scope" =~ ^[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || die "the scope looks wrong: \"$scope\""
 [[ "$org" =~ ^[A-Za-z0-9-]+$ ]] || die "the GitHub organisation looks wrong: \"$org\""
+[[ "$description" != *[[:cntrl:]]* ]] || die "the description must be one line without control characters"
 [[ -f src/mydeck.j ]] || die "src/mydeck.j is gone - has this template already been initialised?"
 
 mv src/mydeck.j "src/${slug}.j"
@@ -65,8 +66,13 @@ for f in "${files[@]}"; do
 done
 
 if [[ -n "$description" ]]; then
-    sed -i "s|^description = .*|description = \"${description}\"|" deck.toml
-    sed -i "s|^description = .*|description = \"${description}\"|" grimoire.toml
+    toml="${description//\\/\\\\}"
+    toml="${toml//\"/\\\"}"
+    # Through the environment: sed or awk -v would interpret the text.
+    for f in deck.toml grimoire.toml; do
+        text="$(LINE="description = \"${toml}\"" awk '/^description = / { print ENVIRON["LINE"]; next } 1' "$f")"
+        printf '%s\n' "$text" > "$f"
+    done
 fi
 
 # The shared files are the template's, untouched by the rewrite above; record

@@ -25,8 +25,11 @@
 #     $JVC_REGISTRY, else https://registry.jennifer-lang.dev, as for jvc.
 #
 # Limitations, stated rather than hidden:
-#   - For a `[sources]` entry only `>=X.Y.Z`, `X.Y.Z` and `*` constraints are
-#     understood; the registry understands every range jvc does.
+#   - For a `[sources]` entry only `^X.Y.Z`, `~X.Y.Z` (both also with fewer
+#     numbers), `>=X.Y.Z`, `X.Y.Z`, `=X.Y.Z` and `*` constraints are
+#     understood, and any other is an error; the registry understands every
+#     range jvc does.
+#   - Repositories are read over https only.
 #   - Only direct dependencies are vendored, not theirs.
 #
 # Usage: tools/vendor-deps.sh
@@ -35,6 +38,10 @@ cd "$(dirname "$0")/.."
 # shellcheck source=tools/deck-lib.sh
 source tools/deck-lib.sh
 deck_load
+
+# Neither a manifest nor a registry reply may name a local path or a transport
+# that runs a command.
+export GIT_ALLOW_PROTOCOL=https
 
 # Emit "name<TAB>constraint<TAB>url" per runtime dependency, whichever of the
 # four manifest formats the deck uses.
@@ -73,38 +80,92 @@ elif path.suffix in (".yaml", ".yml"):
     except ImportError:
         doc = yaml_maps(text, {"decks", "sources"})
 else:
-    import tomllib
-    doc = tomllib.loads(text)
+    try:
+        import tomllib
+    except ImportError:
+        if "decks" not in text:
+            sys.exit(0)
+        sys.exit(f"error: reading [decks] from {path} needs Python 3.11 or later")
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        sys.exit(f"error: {path}: {e}")
 
-decks = doc.get("decks") or {}
-sources = doc.get("sources") or {}
+# A name becomes a directory, which is replaced, so it has jvc's form: folded
+# to lowercase, `@scope/deck`.
+NAME = re.compile(r"@[a-z](?:-?[a-z0-9])*/[a-z][a-z0-9]*")
+
+def table(section):
+    entries = doc.get(section) or {}
+    if not isinstance(entries, dict):
+        sys.exit(f"error: {path}: [{section}] is not a table")
+    out = {}
+    for name, value in entries.items():
+        folded = name.strip().lower()
+        if not NAME.fullmatch(folded):
+            sys.exit(f"error: {path}: [{section}] {name!r} is not a deck name (@scope/deck)")
+        if not isinstance(value, str) or not value.isprintable():
+            sys.exit(f"error: {path}: [{section}] {name} is not a one-line string")
+        out[folded] = value.strip()
+    return out
+
+decks, sources = table("decks"), table("sources")
 for name, constraint in decks.items():
-    print("\t".join([name, str(constraint), sources.get(name, "")]))
+    url = sources.get(name, "")
+    if name in sources and not url.startswith("https://"):
+        sys.exit(f"error: {path}: [sources] {name} is {url!r}; use an https:// URL")
+    print("\t".join([name, constraint or "*", url]))
 PY
 }
+
+# The versions a constraint admits, as "lowest upper": upper is exclusive, `-`
+# for none. The same ranges as jvc: `^` keeps the leftmost non-zero number, `~`
+# the minor one (the major one when no minor is given).
+constraint_bounds() {
+    local constraint="$1" n='(0|[1-9][0-9]{0,17})'
+    if [[ "$constraint" == "*" || "$constraint" == any ]]; then
+        echo "0.0.0 -"
+    elif [[ "$constraint" =~ ^\>=($n\.$n\.$n)$ ]]; then
+        echo "${BASH_REMATCH[1]} -"
+    elif [[ "$constraint" =~ ^=?$n\.$n\.$n$ ]]; then
+        local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
+        echo "$major.$minor.$patch $major.$minor.$((patch + 1))"
+    elif [[ "$constraint" =~ ^([~^])$n(\.$n(\.$n)?)?$ ]]; then
+        local op="${BASH_REMATCH[1]}" major="${BASH_REMATCH[2]}" upper
+        local minor="${BASH_REMATCH[4]}" patch="${BASH_REMATCH[6]}"
+        if [[ -z "$minor" || ( "$op" == "^" && "$major" != 0 ) ]]; then
+            upper="$((major + 1)).0.0"
+        elif [[ "$op" == "~" || "$minor" != 0 || -z "$patch" ]]; then
+            upper="$major.$((minor + 1)).0"
+        else
+            upper="0.0.$((patch + 1))"
+        fi
+        echo "$major.${minor:-0}.${patch:-0} $upper"
+    else
+        deck_die "constraint \"$constraint\" is not supported for a [sources] entry; use ^X.Y.Z, ~X.Y.Z, >=X.Y.Z, X.Y.Z or *"
+    fi
+}
+
+# not_above <a> <b>: version a is at most version b.
+not_above() { [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" == "$1" ]]; }
 
 # The highest tag satisfying the constraint. Tags are the candidate versions a
 # git-sourced deck offers, which is how jvc reads a git remote too.
 pick_tag() {
-    local url="$1" constraint="$2" floor tags
-    floor="$(sed -E 's/^[>=~^[:space:]]*//' <<<"$constraint")"
-    tags="$(git ls-remote --tags --refs "$url" \
+    local url="$1" constraint="$2" bounds lowest upper tags tag best=""
+    bounds="$(constraint_bounds "$constraint")" || exit 1
+    read -r lowest upper <<<"$bounds"
+    tags="$(git ls-remote --tags --refs -- "$url" \
         | sed -E 's#.*refs/tags/##' \
         | sed -E 's/^v//' \
         | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
-        | sort -V)"
+        | sort -V)" || true
     [[ -n "$tags" ]] || deck_die "no release tags at $url"
 
-    if [[ "$constraint" == "*" || -z "$floor" ]]; then
-        tail -1 <<<"$tags"
-        return 0
-    fi
-    # Highest tag >= floor.
-    local best=""
     while read -r tag; do
-        if [[ "$(printf '%s\n%s\n' "$floor" "$tag" | sort -V | head -1)" == "$floor" ]]; then
-            best="$tag"
-        fi
+        not_above "$lowest" "$tag" || continue
+        [[ "$upper" == - ]] || ! not_above "$upper" "$tag" || continue
+        best="$tag"
     done <<<"$tags"
     [[ -n "$best" ]] || deck_die "no tag at $url satisfies '$constraint' (have: $(tr '\n' ' ' <<<"$tags"))"
     printf '%s\n' "$best"
@@ -142,6 +203,10 @@ print("\t".join(pin))
 PY
 }
 
+# Read first, looped over after: a failure in a process substitution would be
+# taken for the end of the list.
+requirements="$(deck_requirements)"
+
 count=0
 while IFS=$'\t' read -r name constraint url; do
     [[ -n "$name" ]] || continue
@@ -150,12 +215,13 @@ while IFS=$'\t' read -r name constraint url; do
     slug="${name##*/}"
     commit=""
     if [[ -n "$url" ]]; then
-        tag="$(pick_tag "$url" "$constraint")"
+        tag="$(pick_tag "$url" "$constraint")" || exit 1
         refs=("$tag" "v$tag")
         echo "--- ${name} ${constraint} -> ${tag} (${url})"
     else
         pin="$(registry_pin "$name" "$constraint")" || exit 1
         IFS=$'\t' read -r tag ref url commit <<<"$pin"
+        [[ "$url" == https://* ]] || deck_die "$REGISTRY names \"$url\" as the repository of $name; only https:// is read"
         refs=("$ref")
         echo "--- ${name} ${constraint} -> ${tag} (${url} at ${ref}, from the registry)"
     fi
@@ -164,7 +230,7 @@ while IFS=$'\t' read -r name constraint url; do
     trap 'rm -rf "$tmp"' EXIT
     cloned=no
     for r in "${refs[@]}"; do
-        if git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$r" "$url" "$tmp/src" 2>/dev/null; then
+        if git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$r" -- "$url" "$tmp/src" 2>/dev/null; then
             cloned=yes
             break
         fi
@@ -179,6 +245,9 @@ while IFS=$'\t' read -r name constraint url; do
     fi
 
     [[ -d "$tmp/src/src" ]] || deck_die "$name at $tag has no src/ directory"
+    # Copied as it is, a link would point out of vendor/.
+    special="$(find "$tmp/src/src" ! -type d ! -type f -printf 'src/%P ')"
+    [[ -z "$special" ]] || deck_die "$name at $tag holds something other than files in src/: $special"
     dest="vendor/${scope}/${slug}"
     rm -rf "$dest"
     mkdir -p "$dest"
@@ -190,7 +259,7 @@ while IFS=$'\t' read -r name constraint url; do
 
     echo "    vendored $(find "$dest" -name '*.j' | wc -l) modules into ${dest}/"
     count=$((count + 1))
-done < <(deck_requirements)
+done <<<"$requirements"
 
 if (( count == 0 )); then
     echo "no [decks] dependencies in $DECK_MANIFEST - nothing to vendor"
