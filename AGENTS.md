@@ -62,21 +62,25 @@ tools/check-all.sh
 ```
 
 It runs every check `.github/workflows/test.yml` runs, in the same order, keeps
-going after a failure, and ends with the list of what failed. A deck with
-`[decks]` dependencies needs `tools/vendor-deps.sh` once first. Single checks,
-when you are iterating on one thing:
+going after a failure, and ends with the list of what failed. If the deck
+claims `jennifer-tiny`, that includes the examples and suites on
+`jennifer-tiny`, or a line saying they were skipped because no binary of the
+same version is installed. A deck with `[decks]` dependencies needs
+`tools/vendor-deps.sh` once first. Single checks, when you are iterating on one
+thing:
 
 ```sh
-jennifer test src/<module>_test.j      # one suite (there is no finer filter)
+jennifer test src/<module>_test.j      # one suite; --filter=REGEX for single tests
 jennifer fmt -l <files>                # exits 1 if anything is unformatted
 jennifer lint <files>                  # exits 1 on a warning
 tools/check-headers.sh                 # SPDX pair + range match the manifest
 tools/check-overlays.sh                # every module has a _test.j, and back
-tools/check-src.sh                     # src/ holds only .j files
+tools/check-src.sh                     # src/ holds only .j files, no links
 tools/check-coverage.sh                # every export is called from a test
 tools/check-docs.sh                    # docs match the code, code blocks parse
 tools/check-identity.sh                # no template placeholder left
 tools/check-examples.sh                # every example still works
+tools/check-tiny.sh                    # suites on jennifer-tiny, if claimed
 ```
 
 ## Rules the gate enforces
@@ -102,7 +106,8 @@ tools/check-examples.sh                # every example still works
   written `@param name {type} what it is` - the order Jennifer's `docblock`
   module reads. The format is described at the top of the template's
   cheatsheet.
-- **Every exported function is called from an overlay.**
+- **Every exported function is called from an overlay**: its module's own, or
+  another one that calls it qualified (`module.name(...)`).
 - **Calls in the docs are checked.** Snippets import the deck under its own
   name (`import "@scope/<slug>/" as <slug>;`), and every `<slug>.name(...)`
   they show must exist and take that many arguments.

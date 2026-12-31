@@ -1,13 +1,15 @@
 # Using this template
 
 `deck-template` is a minimal working deck: one exported function, one test,
-one example, one guide, green CI. Copy it, initialise it, then replace the
-example code.
+one example, one guide, green CI. Clone it, initialise it, start a history of
+its own, then replace the example code.
 
 ```sh
-cp -r deck-template ../weather && cd ../weather
+git clone --depth 1 https://github.com/jennifer-language/deck-template deck-weather
+cd deck-weather
 tools/init-deck.sh deckyard weather "A typed client for the Weather API"
-rm TEMPLATE.md tools/init-deck.sh tools/sync-deck.sh
+rm -rf .git TEMPLATE.md tools/init-deck.sh tools/sync-deck.sh
+git init -b main
 jennifer test src/weather_test.j
 tools/check-all.sh
 ```
@@ -37,10 +39,11 @@ tools/sync-deck.sh ../deck-weather ../deck-other             # write them
 ```
 
 The sync copies shared files, seeds deck-owned files a deck lacks, removes
-retired files and writes `tools/shared.lock`. It refuses a deck that is not a
-clean git repository unless given `--force`. In each deck,
-`tools/check-shared.sh` runs first in CI and fails when a shared file differs
-from the lock.
+retired files and writes `tools/shared.lock`. Unless given `--force` it writes
+nothing when one of the decks is not a git repository, or has uncommitted or
+ignored content in a file the sync would change; the dry run says so too. In
+each deck, `tools/check-shared.sh` runs first in CI and fails when a shared
+file differs from the lock, or the lock does not list exactly the shared files.
 
 ## Layout
 
